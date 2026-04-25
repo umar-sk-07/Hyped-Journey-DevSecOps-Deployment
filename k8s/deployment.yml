@@ -1,0 +1,483 @@
+---
+# ══════════════════════════════════════════════════════════════════════════════
+# Namespace
+# ══════════════════════════════════════════════════════════════════════════════
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: trip-planner
+
+---
+# ══════════════════════════════════════════════════════════════════════════════
+# ConfigMap for environment variables (non-sensitive)
+# ══════════════════════════════════════════════════════════════════════════════
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: trip-planner-config
+  namespace: trip-planner
+data:
+  DATABASE_URL: "postgresql://user:password@postgres:5432/trip_planner"
+  REDIS_URL: "redis://redis:6379"
+  NEXT_PUBLIC_DOMAIN: ""         # empty string — forces relative URLs
+  NODE_ENV: "production"         # fix from development
+  POSTGRES_DB: "trip_planner"
+  POSTGRES_USER: "user"
+
+---
+# ══════════════════════════════════════════════════════════════════════════════
+# Secret for sensitive data (base64 encoded)
+# IMPORTANT: Replace these with actual base64-encoded values
+# Example: echo -n "your-secret" | base64
+# ══════════════════════════════════════════════════════════════════════════════
+apiVersion: v1
+kind: Secret
+metadata:
+  name: trip-planner-secrets
+  namespace: trip-planner
+type: Opaque
+data:
+  POSTGRES_PASSWORD: cGFzc3dvcmQ=
+  JWT_KEY: U1VQRVJfU0VDUkVUX0tFWUAyN0AyMDAz
+  SBR_WS_ENDPOINT: d3NzOi8vYnJkLWN1c3RvbWVyLWhsXzg3ZmIyNWIyLXpvbmUtc2NyYXBpbmdfYnJvd3NlcjE6MGxrZ3YzZnlrYTM4QGJyZC5zdXBlcnByb3h5LmlvOjkyMjI=
+  BRIGHT_DATA_API_KEY: Y2Y4Y2UyN2ItYzRjMi00MTc3LThjYmYtNzRkODk0MmY2ZWU0
+  NEXT_PUBLIC_GOOGLE_GENERATIVE_AI_API_KEY: QUl6YVN5QzlnZU5ScWNGTUxUWURCaDlGeURfUGFLcDJYVDFlT19j
+  STRIPE_KEY: c2tfdGVzdF81MU1VMGFIU0ZJcUo1TzFiRnVwTVdIM09Qa1JyZGxFY3lPcHdnT0U4Nkg5S1hVa1d3VHJqNDM3dHB1cEJGb1oySHZKa2JtNGNoOUI0NDYxNnNCT1A4WVVkbzAwWU05dE16elY=
+  NEXT_PUBLIC_STRIPE_PUBLIC_KEY: cGtfdGVzdF81MU1VMGFIU0ZJcUo1TzFiRlhPRjQ1a1BzSW0xUHJ4S2RKd2d3WWMzTXI5YzVWS01SYjNRUG1PMkRmVWNHaVFnZ2ZGSTlGVVhhVDhYb0lLWnlyd3JtZVAwSzAwV2Z4enFzWEg=
+
+---
+# ══════════════════════════════════════════════════════════════════════════════
+# PostgreSQL Headless Service (required for StatefulSet DNS)
+# ══════════════════════════════════════════════════════════════════════════════
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: trip-planner
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+  clusterIP: None
+
+---
+# ══════════════════════════════════════════════════════════════════════════════
+# PostgreSQL StatefulSet
+# ══════════════════════════════════════════════════════════════════════════════
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: trip-planner
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      nodeSelector:
+        karpenter.sh/nodepool: general-purpose # added by claude
+      containers:
+      - name: postgres
+        image: postgres:14
+        ports:
+        - containerPort: 5432
+        env:
+        - name: POSTGRES_USER
+          valueFrom:
+            configMapKeyRef:
+              name: trip-planner-config
+              key: POSTGRES_USER
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: trip-planner-secrets
+              key: POSTGRES_PASSWORD
+        - name: POSTGRES_DB
+          valueFrom:
+            configMapKeyRef:
+              name: trip-planner-config
+              key: POSTGRES_DB
+        volumeMounts:
+        - name: postgres-storage
+          mountPath: /var/lib/postgresql/data
+          subPath: pgdata
+        livenessProbe:
+          exec:
+            command:
+            - /bin/sh
+            - -c
+            - pg_isready -U user -d trip_planner
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          exec:
+            command:
+            - /bin/sh
+            - -c
+            - pg_isready -U user -d trip_planner
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 5
+          failureThreshold: 5
+  volumeClaimTemplates:
+  - metadata:
+      name: postgres-storage
+    spec:
+      accessModes:
+        - ReadWriteOnce
+      storageClassName: ebs-gp2
+      resources:
+        requests:
+          storage: 10Gi
+
+---
+# ══════════════════════════════════════════════════════════════════════════════
+# Redis Service
+# ══════════════════════════════════════════════════════════════════════════════
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: trip-planner
+spec:
+  selector:
+    app: redis
+  ports:
+    - port: 6379
+      targetPort: 6379
+  type: ClusterIP
+
+---
+# ══════════════════════════════════════════════════════════════════════════════
+# Redis Deployment
+# ══════════════════════════════════════════════════════════════════════════════
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: trip-planner
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      nodeSelector:
+        karpenter.sh/nodepool: general-purpose  # added by claude
+      containers:
+      - name: redis
+        image: redis:6-alpine
+        ports:
+        - containerPort: 6379
+        livenessProbe:
+          exec:
+            command:
+            - redis-cli
+            - ping
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          exec:
+            command:
+            - redis-cli
+            - ping
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 5
+          failureThreshold: 5
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+
+---
+# ══════════════════════════════════════════════════════════════════════════════
+# Prisma Migration Job
+# Ordering handled by init containers, not sync-waves
+# ══════════════════════════════════════════════════════════════════════════════
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: prisma-migrate
+  namespace: trip-planner
+spec:
+  ttlSecondsAfterFinished: 100
+  template:
+    metadata:
+      labels:
+        app: migrate
+    spec:
+      nodeSelector:
+        karpenter.sh/nodepool: general-purpose  # added by claude
+      restartPolicy: OnFailure
+      initContainers:
+      - name: wait-for-postgres
+        image: busybox:1.28
+        command: ['sh', '-c', 'until nc -z postgres 5432; do echo waiting for postgres; sleep 2; done;']
+      containers:
+      - name: migrate
+        image: umar272003/trip-planner-frontend:v1
+        command: ["npx", "prisma", "db", "push", "--accept-data-loss"]
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            configMapKeyRef:
+              name: trip-planner-config
+              key: DATABASE_URL
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "200m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+
+---
+# ══════════════════════════════════════════════════════════════════════════════
+# Frontend Service
+# ══════════════════════════════════════════════════════════════════════════════
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: trip-planner
+spec:
+  selector:
+    app: frontend
+  ports:
+    - port: 3000
+      targetPort: 3000
+  type: ClusterIP
+
+---
+# ══════════════════════════════════════════════════════════════════════════════
+# Frontend Deployment
+# ══════════════════════════════════════════════════════════════════════════════
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: trip-planner
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+    spec:
+      nodeSelector:
+        karpenter.sh/nodepool: general-purpose  # added by claude
+      initContainers:
+      - name: wait-for-postgres
+        image: busybox:1.28
+        command: ['sh', '-c', 'until nc -z postgres 5432; do echo waiting for postgres; sleep 2; done;']
+      - name: wait-for-redis
+        image: busybox:1.28
+        command: ['sh', '-c', 'until nc -z redis 6379; do echo waiting for redis; sleep 2; done;']
+      - name: wait-for-migration
+        image: busybox:1.28
+        command: ['sh', '-c', 'echo "Waiting for migration to complete..."; sleep 30;']
+      containers:
+      - name: frontend
+        image: umar272003/trip-planner-frontend:v1
+        ports:
+        - containerPort: 3000
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            configMapKeyRef:
+              name: trip-planner-config
+              key: DATABASE_URL
+        - name: REDIS_URL
+          valueFrom:
+            configMapKeyRef:
+              name: trip-planner-config
+              key: REDIS_URL
+        - name: NODE_ENV
+          valueFrom:
+            configMapKeyRef:
+              name: trip-planner-config
+              key: NODE_ENV
+        - name: NEXT_PUBLIC_DOMAIN
+          valueFrom:
+            configMapKeyRef:
+              name: trip-planner-config
+              key: NEXT_PUBLIC_DOMAIN
+        - name: JWT_KEY
+          valueFrom:
+            secretKeyRef:
+              name: trip-planner-secrets
+              key: JWT_KEY
+        - name: SBR_WS_ENDPOINT
+          valueFrom:
+            secretKeyRef:
+              name: trip-planner-secrets
+              key: SBR_WS_ENDPOINT
+        - name: BRIGHT_DATA_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: trip-planner-secrets
+              key: BRIGHT_DATA_API_KEY
+        - name: NEXT_PUBLIC_GOOGLE_GENERATIVE_AI_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: trip-planner-secrets
+              key: NEXT_PUBLIC_GOOGLE_GENERATIVE_AI_API_KEY
+        - name: STRIPE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: trip-planner-secrets
+              key: STRIPE_KEY
+        - name: NEXT_PUBLIC_STRIPE_PUBLIC_KEY
+          valueFrom:
+            secretKeyRef:
+              name: trip-planner-secrets
+              key: NEXT_PUBLIC_STRIPE_PUBLIC_KEY
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 3000
+          initialDelaySeconds: 120
+          periodSeconds: 10
+          timeoutSeconds: 10
+          failureThreshold: 6
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 3000
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 10
+          failureThreshold: 6
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "500m"
+
+---
+# ══════════════════════════════════════════════════════════════════════════════
+# Worker Deployment
+# ══════════════════════════════════════════════════════════════════════════════
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: trip-planner
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      nodeSelector:
+        karpenter.sh/nodepool: general-purpose  # added by claude
+      initContainers:
+      - name: wait-for-postgres
+        image: busybox:1.28
+        command: ['sh', '-c', 'until nc -z postgres 5432; do echo waiting for postgres; sleep 2; done;']
+      - name: wait-for-redis
+        image: busybox:1.28
+        command: ['sh', '-c', 'until nc -z redis 6379; do echo waiting for redis; sleep 2; done;']
+      - name: wait-for-migration
+        image: busybox:1.28
+        command: ['sh', '-c', 'echo "Waiting for migration to complete..."; sleep 30;']
+      containers:
+      - name: worker
+        image: umar272003/trip-planner-worker:v1
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            configMapKeyRef:
+              name: trip-planner-config
+              key: DATABASE_URL
+        - name: REDIS_URL
+          valueFrom:
+            configMapKeyRef:
+              name: trip-planner-config
+              key: REDIS_URL
+        - name: NODE_ENV
+          valueFrom:
+            configMapKeyRef:
+              name: trip-planner-config
+              key: NODE_ENV
+        - name: SBR_WS_ENDPOINT
+          valueFrom:
+            secretKeyRef:
+              name: trip-planner-secrets
+              key: SBR_WS_ENDPOINT
+        - name: BRIGHT_DATA_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: trip-planner-secrets
+              key: BRIGHT_DATA_API_KEY
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "500m"
+
+---
+# ══════════════════════════════════════════════════════════════════════════════
+# Ingress — exposes frontend via ingress-nginx
+# No hardcoded domain — accepts traffic on the raw NLB hostname AWS assigns
+# ══════════════════════════════════════════════════════════════════════════════
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: trip-planner-ingress
+  namespace: trip-planner
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "false"
+    nginx.ingress.kubernetes.io/proxy-body-size: "8m"
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "30"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+        # ADD THESE CORS ANNOTATIONS
+    nginx.ingress.kubernetes.io/enable-cors: "true"
+    nginx.ingress.kubernetes.io/cors-allow-origin: "*"
+    nginx.ingress.kubernetes.io/cors-allow-methods: "GET, POST, PUT, DELETE, PATCH, OPTIONS"
+    nginx.ingress.kubernetes.io/cors-allow-headers: "DNT,Keep-Alive,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,Authorization"
+    nginx.ingress.kubernetes.io/cors-allow-credentials: "true"
+spec:
+  ingressClassName: nginx
+  rules:
+  - http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: frontend
+            port:
+              number: 3000
