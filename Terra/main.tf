@@ -91,22 +91,45 @@ resource "aws_key_pair" "trip_key" {
 }
 
 
+# resource "aws_instance" "Jenkins-Master" {
+#   ami           = var.ami_id
+#   instance_type = var.instance_type
+#   key_name      = aws_key_pair.trip_key.key_name
+#   vpc_security_group_ids = [aws_security_group.jenkins-master-sg.id]
+#   subnet_id = module.vpc.public_subnets[0]
+#   associate_public_ip_address = true
+  
+#   tags = {
+#     Name = "Jenkins-Master"
+#   }
+
+#   root_block_device {
+#     volume_size = 30 
+#     volume_type = "gp3"
+#   }
+
+#   user_data = file("userdata.sh")
+# }
+
+
+
 resource "aws_instance" "Jenkins-Master" {
-  ami           = var.ami_id
+  ami           = "ami-01094b0e884bdc820" # Your "With-OWASP-DB" AMI
   instance_type = var.instance_type
   key_name      = aws_key_pair.trip_key.key_name
   vpc_security_group_ids = [aws_security_group.jenkins-master-sg.id]
-  subnet_id = module.vpc.public_subnets[0]
+  subnet_id              = module.vpc.public_subnets[0]
   associate_public_ip_address = true
   
   tags = {
-    Name = "Jenkins-Master"
+    Name = "Jenkins-Server"
   }
 
   root_block_device {
     volume_size = 30 
     volume_type = "gp3"
   }
-
-  user_data = file("userdata.sh")
+  
+  # user_data is commented out because your AMI is already configured
+  # user_data = file("userdata.sh") 
 }
